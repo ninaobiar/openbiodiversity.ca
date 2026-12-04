@@ -5,6 +5,8 @@
 """Render the extra "10 useful layers" rasters to PNGs on the richness grid.
 
 Usage: uv run scripts/render_useful_layers.py [id ...]   (needs gdalwarp on PATH)
+Set BIOREGIONS_DIR to a local folder of *_SDM_300m.tif / *_SDM_lookup.csv to render
+bioregions from it instead of Arbutus 06_ecoregions.
 
 Grid (derived from the embedded richness PNGs): the 300 m LAEA grid of the KBA /
 land cover / footprint COGs (UL -2145000,4276000, 18270 x 14980 px) resampled to
@@ -65,8 +67,11 @@ ECOZONE_NAMES = {1: "Arctic Cordillera", 2: "Northern Arctic", 3: "Southern Arct
 
 def cluster_classes(item):
     """Names (cluster -> dominant official unit; the viewer groups clusters sharing one) and well-separated colours for an SDM cluster layer."""
-    url = BASE.replace("/vsicurl/", "") + item["lookup"]
-    rows = list(csv.DictReader(io.StringIO(urllib.request.urlopen(url).read().decode())))
+    if os.path.isabs(item["lookup"]):
+        text = open(item["lookup"], encoding="utf-8").read()
+    else:
+        text = urllib.request.urlopen(BASE.replace("/vsicurl/", "") + item["lookup"]).read().decode()
+    rows = list(csv.DictReader(io.StringIO(text)))
     lvl = item["level"]
     names = {}
     for r in rows:
@@ -78,6 +83,8 @@ def cluster_classes(item):
               for c in names}
     return names, colors
 
+
+ECO_DIR = os.environ.get("BIOREGIONS_DIR", "06_ecoregions")
 
 # id, key, title, eyebrow, desc, src path, kind, resampling, class names
 ITEMS = [{"id": "endemism", "key": k, "title": ENDEMISM_TITLES[k],
@@ -100,8 +107,8 @@ ITEMS = [{"id": "endemism", "key": k, "title": ENDEMISM_TITLES[k],
 ] + [{"id": "bki", "key": k, "title": t, "path": f"05_biodiversity_knowledge_index/{k}.tif",
       "kind": "categorical", "r": "mode", "names": BIV_NAMES, "colors": BIV_COLORS, "bivariate": True}
      for k, t in BKI.items()] + [
-    {"id": "ecoregions", "key": k, "title": t, "path": f"06_ecoregions/{k}_SDM_300m.tif",
-     "kind": "categorical", "r": "mode", "lookup": f"06_ecoregions/{k}_SDM_lookup.csv", "level": k[:-1]}
+    {"id": "ecoregions", "key": k, "title": t, "path": f"{ECO_DIR}/{k}_SDM_300m.tif",
+     "kind": "categorical", "r": "mode", "lookup": f"{ECO_DIR}/{k}_SDM_lookup.csv", "level": k[:-1]}
     for k, t in ECO.items()
 ]
 
@@ -109,10 +116,13 @@ ITEMS = [{"id": "endemism", "key": k, "title": ENDEMISM_TITLES[k],
 def warp(path, size, resampling, dtype, tmp):
     out = os.path.join(tmp, "w.bin")
     nodata = "nan" if dtype == np.float32 else "255"
-    subprocess.run(["gdalwarp", "-q", "-overwrite", "-of", "ENVI", "-t_srs", SRS, "-te", *map(str, TE),
+    # Class ids must come from the full-resolution cells: overviews can be built with an
+    # interpolating resampling (the bioregion COGs use cubic), which invents ids along class borders.
+    ovr = [] if dtype == np.float32 else ["-ovr", "NONE"]
+    subprocess.run(["gdalwarp", "-q", "-overwrite", "-of", "ENVI", "-t_srs", SRS, "-te", *map(str, TE), *ovr,
                     "-ts", *map(str, size), "-r", resampling, "-b", "1", "-dstnodata", nodata,
                     "-ot", "Float32" if dtype == np.float32 else "Byte",
-                    "--config", "GDAL_NUM_THREADS", "ALL_CPUS", path if path.startswith("/vsicurl") else BASE + path, out], check=True)
+                    "--config", "GDAL_NUM_THREADS", "ALL_CPUS", path if path.startswith("/vsicurl") or os.path.isabs(path) else BASE + path, out], check=True)
     return np.fromfile(out, dtype=dtype).reshape(size[1], size[0])
 
 
